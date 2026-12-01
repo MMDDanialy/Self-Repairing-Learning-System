@@ -52,6 +52,73 @@ logger = logging.getLogger(__name__)
 __all__ = ["KDTrainer", "TrainState", "set_seed"]
 
 
+def _label_path_for(image_path: Path) -> Path | None:
+    """Map a YOLO image path to its label file, or ``None`` if undeterminable.
+
+    Mirrors Ultralytics' layout convention: an ``images`` directory component is
+    swapped for ``labels`` and the image suffix replaced by ``.txt``.  When the
+    image does not live under an ``images`` directory, the parent-relative path
+    is kept (``<dir>/<stem>.txt``).
+    """
+    stem = image_path.with_suffix(".txt")
+    parts = list(stem.parts)
+    for i in range(len(parts) - 1, -1, -1):
+        if parts[i] == "images":
+            parts[i] = "labels"
+            return Path(*parts)
+    return stem
+
+
+def _has_valid_label(image_path: Path) -> bool:
+    """Return True if the image has a YOLO label file with >= 1 valid box line.
+
+    A line is valid when it has exactly 5 fields, class id is a non-negative
+    integer, and the four normalised coordinates are finite floats in [0, 1].
+    Empty or all-comment files count as unlabelled.
+    """
+    label = _label_path_for(image_path)
+    if label is None or not label.is_file():
+        return False
+    try:
+        text = label.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) != 5:
+            continue
+        try:
+            cls = int(float(fields[0]))
+            coords = [float(v) for v in fields[1:]]
+        except ValueError:
+            continue
+        if cls < 0 or not all(math.isfinite(c) and 0.0 <= c <= 1.0 for c in coords):
+            continue
+        return True
+    return False
+
+
+def _select_labelled_images(image_files: list[str], limit: int, yaml_path: Path) -> list[str]:
+    """Return up to ``limit`` image paths that have valid non-empty labels.
+
+    Relative entries in ``image_files`` are resolved against the dataset YAML's
+    directory, matching how the training YAML is interpreted.
+    """
+    base = Path(yaml_path).resolve().parent
+    selected: list[str] = []
+    for entry in image_files:
+        candidate = Path(entry)
+        resolved = candidate if candidate.is_absolute() else (base / candidate)
+        if _has_valid_label(resolved):
+            selected.append(entry)
+            if len(selected) >= limit:
+                break
+    return selected
+
+
 def set_seed(seed: int) -> None:
     """Seed Python, NumPy and Torch RNGs for reproducibility."""
     random.seed(seed)
@@ -416,9 +483,19 @@ class KDTrainer:
                 torch.nn.utils.clip_grad_norm_(
                     self._trainable_params(), self.cfg.training.grad_clip_norm
                 )
+            # GradScaler silently skips ``optimizer.step()`` when the scaled
+            # gradients overflow (inf/NaN): ``update()`` then halves the scale.
+            # Advancing the LR scheduler in that case would burn a schedule step
+            # for a weight update that never happened, so only step it when the
+            # optimizer actually ran.  The scale-before/scale-after comparison is
+            # the documented way to detect a skipped step; with AMP disabled the
+            # scale is constantly 1.0, so the step is always taken.
+            scale_before = self.scaler.get_scale()
             self.scaler.step(self.optimizer)
             self.scaler.update()
-            self.scheduler.step()
+            optimizer_stepped = self.scaler.get_scale() >= scale_before
+            if optimizer_stepped:
+                self.scheduler.step()
             if self.ema is not None:
                 self.ema.update(self.student.model)
             self.state.global_step += 1
@@ -483,6 +560,11 @@ class KDTrainer:
         (its ``val`` entry drives the validator).  Otherwise a temporary YAML is
         written whose ``val`` points at a truncated ``.txt`` image list, so a
         smoke run validates only a few hundred images instead of the full split.
+
+        The subset is chosen from images that carry a **valid, non-empty** YOLO
+        label file, so a smoke validation actually exercises detections instead
+        of silently scoring an empty ground truth.  Raises ``RuntimeError`` when
+        no labelled image is available.
         """
         max_batches = int(self.cfg.training.max_val_batches)
         if max_batches <= 0:
@@ -508,7 +590,16 @@ class KDTrainer:
             return self.cfg.dataset.yaml_path
 
         limit = max_batches * int(self.cfg.evaluation.batch_size)
-        subset = image_files[:limit]
+        labelled = _select_labelled_images(image_files, limit, self.cfg.dataset.yaml_path)
+        if not labelled:
+            raise RuntimeError(
+                f"max_val_batches={max_batches} requests a labelled validation subset, "
+                f"but none of the {len(image_files)} candidate image(s) under "
+                f"'{val_path}' has a valid non-empty YOLO label file. Smoke "
+                "validation would score empty ground truth; add labelled images "
+                "or set training.max_val_batches=0 to validate the full split."
+            )
+        subset = labelled
         subset_txt = self.save_dir / "val_subset.txt"
         subset_txt.write_text("\n".join(subset), encoding="utf-8")
 
