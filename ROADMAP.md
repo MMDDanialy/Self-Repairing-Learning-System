@@ -226,13 +226,44 @@ The approved specification is recorded in [DATASET_AND_EVALUATION_REQUIREMENTS.m
 Numerical budgets, candidate models, dataset partition details, target-size estimates, and trigger thresholds that are explicitly marked provisional in the specification must be empirically validated. Their inclusion does not mean they have already been benchmarked.
 
 ### Checkpoint 4 — Core Software Pipeline
-**Status: NEXT / NOT STARTED.**
+**Status: IN PROGRESS — real KD pipeline implemented and unit-tested; full
+Kaggle training runs pending.**
 
-The immediate handoff is to construct the core pipeline:
-- Data ingestion and person-filtering scripts.
-- Baseline Teacher inference setup.
-- Student baseline training without adaptation.
-- TIDE diagnostic parser integration.
-- LD-style localization distillation loss integration.
+Implemented in `src/kd/` (see [docs/KD_PIPELINE.md](docs/KD_PIPELINE.md)):
 
-The Teacher–Student pair and implementation stack remain candidates until compatibility and hardware feasibility are tested.
+- **Real teacher/student adapters** for frozen YOLO11x and trainable YOLO11n,
+  with verified Ultralytics output contracts and frozen-teacher guarantees.
+- **Differentiable losses** (pure PyTorch): detection KD (per-class Bernoulli
+  KL over independent sigmoid logits, valid for any class count), localization
+  KD (confidence-masked DFL-distribution KL), feature KD (trainable
+  channel/spatial projection).
+- **Training engine** with AMP, EMA, gradient clipping, LR scheduling, full
+  checkpointing and resume, and clear progress logging.
+- **Evaluation harness** reporting P/R/mAP@50/mAP@50-95, parameter count, model
+  size and same-condition latency for teacher/baseline/KD, with a comparison
+  report.
+- **Baseline and ablation configs** so the contribution of each KD term can be
+  isolated.
+
+Verified here (CPU, real models, small image set): teacher stays frozen and
+receives no gradients, student updates, all KD losses are finite and
+differentiable, checkpoints resume. **Not yet verified**: end-to-end GPU
+training and any measured KD-vs-baseline accuracy difference — those require the
+Kaggle runs in the pipeline guide.
+
+Earlier Checkpoint 4 scaffolding (dataset processing, localization metrics,
+TIDE-style diagnostics, framework-agnostic detector contracts) remains in place
+and is unchanged; the NumPy `src/distillation/ld_loss.py` is retained as a
+reference but is superseded by `src/kd/losses.py` for training.
+
+The Teacher–Student pair and implementation stack remain candidates until
+compatibility and hardware feasibility are tested on the target T4.
+
+### Next — Checkpoint 5 onward
+
+With the real KD pipeline in place, the next steps are:
+
+1. Run the Student baseline and KD experiments on Kaggle (§7 of the pipeline guide).
+2. Evaluate teacher/baseline/KD on the untouched test split and compare.
+3. Only then build the self-repair mechanism (failure diagnosis → intervention
+   selection → re-evaluation) on top of a validated KD baseline.

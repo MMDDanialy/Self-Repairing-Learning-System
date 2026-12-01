@@ -1,0 +1,55 @@
+{
+  "_doc": "LOCAL SMOKE CONFIG for verifying the pipeline on a laptop CPU with the small local VisDrone-Person dataset. NOT a research run: tiny epochs/batches and CPU only. Use configs/kd/student_kd.json on Kaggle.",
+  "dataset": {
+    "yaml_path": "data/processed/visdrone_person/dataset.yaml",
+    "num_classes": 1,
+    "class_names": ["Person"]
+  },
+  "teacher": {
+    "weights": "outputs/yolo11x_pdestre_finetune/best.pt",
+    "imgsz": 320,
+    "device": "cpu"
+  },
+  "student": {
+    "init": "yolo11n.pt",
+    "imgsz": 320,
+    "device": "cpu"
+  },
+  "distillation": {
+    "lambda_det": 1.0,
+    "lambda_loc": 1.0,
+    "lambda_feat": 0.5,
+    "feat_levels": [0, 1, 2],
+    "warmup_epochs": 0,
+    "ramp_epochs": 0
+  },
+  "training": {
+    "epochs": 1,
+    "batch_size": 2,
+    "imgsz": 320,
+    "workers": 0,
+    "device": "cpu",
+    "optimizer": "auto",
+    "lr0": 0.01,
+    "lrf": 0.01,
+    "amp": false,
+    "ema": true,
+    "seed": 0,
+    "project": "outputs/kd_local",
+    "name": "smoke",
+    "save_period": 0,
+    "log_interval": 5,
+    "max_train_batches": 4,
+    "max_val_batches": 2
+  },
+  "evaluation": {
+    "batch_size": 2,
+    "workers": 0,
+    "latency_warmup": 1,
+    "latency_iters": 3
+  },
+  "metadata": {
+    "experiment": "local_smoke",
+    "description": "CPU smoke run to verify the pipeline end-to-end."
+  }
+}

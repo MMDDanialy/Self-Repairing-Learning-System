@@ -55,3 +55,32 @@ Repeat until acceptance criteria are met, useful experiments are exhausted, reso
 ## 7. Relationship to the Project Roadmap
 
 `ROADMAP.md` contains the approved 12-checkpoint development and evaluation plan, including the expected outputs and completion criteria for each stage.
+
+## 8. Knowledge-Distillation Implementation
+
+The current implementation realises the learning-correction step as a real
+**YOLO11x → YOLO11n** knowledge-distillation pipeline (`src/kd/`), documented in
+[docs/KD_PIPELINE.md](docs/KD_PIPELINE.md). Its design follows the principles
+above:
+
+- **Evidence, not assumptions.** Every Ultralytics API the pipeline depends on
+  (model outputs, loss interface, data builders, validator, EMA) was inspected
+  and verified, and compatibility is asserted at adapter construction.
+- **Frozen teacher, trainable student.** The teacher runs under
+  `torch.inference_mode()` with gradients disabled; tests assert it never
+  receives a gradient and never changes across an optimizer step.
+- **Justified losses.** Detection KD uses a categorical KL for multi-class and a
+  Bernoulli KL for the single-class case (a softmax over one class is degenerate
+  and carries no signal); localization KD distils the DFL box distribution with
+  confidence-aware masking rather than regressing decoded boxes; feature KD uses
+  trainable projections because teacher/student neck widths differ by
+  construction.
+- **Comparability.** Baseline and KD share the same data, preprocessing and
+  budget; all KD weights are configurable so each term's contribution is
+  isolated, and no accuracy claim is made until measured.
+- **Reproducibility.** Full checkpoints (weights, optimizer, scheduler, AMP
+  scaler, EMA, projector weights, RNG state, config) support exact resume.
+
+The self-repair loop itself (failure diagnosis → intervention selection →
+re-evaluation) is the next stage and is built on top of this validated KD
+baseline; it is not yet implemented.
